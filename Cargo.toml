@@ -1,0 +1,6 @@
+[workspace]
+members = ["arcauth", "arcrst"]
+resolver = "3"
+
+[patch.crates-io]
+arcauth = { path = "arcauth" }

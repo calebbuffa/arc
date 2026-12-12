@@ -1,0 +1,62 @@
+[package]
+name = "arcrst"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.89"
+license = "Apache-2.0"
+description = "Rust library for the ArcGIS REST API"
+readme = "README.md"
+documentation = "https://docs.rs/arcrst"
+repository = "https://github.com/calebbuffa/arc"
+keywords = ["arcgis", "gis", "rest", "geospatial"]
+categories = ["api-bindings", "web-programming::http-client"]
+
+[dependencies]
+arcauth = "0.1"
+rand = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+futures-util = "0.3"
+futures-channel = "0.3"
+thiserror = "2"
+curl = { version = "=0.4.49", features = ["ntlm", "spnego"], optional = true }
+# curl-sys 0.4.91 does not enable its bundled curl's NTLM implementation.
+curl-sys = { version = "=0.4.86", optional = true }
+
+[features]
+default = ["reqwest"]
+hyper = ["dep:bytes", "dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:tokio"]
+reqwest = ["dep:reqwest", "dep:tokio"]
+curl = ["dep:curl", "dep:curl-sys", "dep:tokio"]
+
+[dependencies.bytes]
+version = "1"
+optional = true
+
+[dependencies.http-body-util]
+version = "0.1"
+optional = true
+
+[dependencies.hyper]
+version = "1"
+features = ["client", "http1", "http2"]
+optional = true
+
+[dependencies.hyper-util]
+version = "0.1"
+features = ["client", "client-legacy", "http1", "http2", "tokio"]
+optional = true
+
+[dependencies.tokio]
+version = "1"
+features = ["rt"]
+optional = true
+
+[dependencies.reqwest]
+version = "0.12"
+features = ["json", "rustls-tls"]
+optional = true
+
+[dev-dependencies.tokio]
+version = "1"
+features = ["rt-multi-thread", "macros"]
