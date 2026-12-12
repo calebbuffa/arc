@@ -1,4 +1,4 @@
-#include <arcauth/arcauth.h>
+#include <arcauth/arcauth.hpp>
 #undef NDEBUG
 #include <cassert>
 #include <stdexcept>

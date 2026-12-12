@@ -1,5 +1,5 @@
+#include <arcauth/arcauth.hpp>
 #include <arcauth/arcauth.h>
-#include <arcauth/arcauth_c.h>
 
 #include <limits>
 

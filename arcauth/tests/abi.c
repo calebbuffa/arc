@@ -1,4 +1,4 @@
-#include <arcauth/arcauth_c.h>
+#include <arcauth/arcauth.h>
 #undef NDEBUG
 #include <assert.h>
 #include <string.h>

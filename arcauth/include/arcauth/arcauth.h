@@ -1,271 +1,288 @@
-#pragma once
+#ifndef ARCAUTH_C_H
+#define ARCAUTH_C_H
 
-#include <atomic>
-#include <chrono>
-#include <cstdint>
-#include <expected>
-#include <functional>
-#include <memory>
-#include <optional>
-#include <span>
-#include <string>
-#include <utility>
-#include <variant>
-#include <vector>
+#include <stddef.h>
+#include <stdint.h>
 
-namespace arcauth {
+#ifdef __cplusplus
+extern "C" {
+#endif
 
-struct error {
-    std::string message;
-    int http_status = 0;
+typedef struct arcauth_authenticator arcauth_authenticator;
+typedef struct arcauth_authorization arcauth_authorization;
+typedef struct arcauth_credential_provider arcauth_credential_provider;
+typedef struct arcauth_digest arcauth_digest;
+typedef struct arcauth_cookie_session arcauth_cookie_session;
+typedef struct arcauth_client_identity arcauth_client_identity;
+typedef struct arcauth_integrated_identity arcauth_integrated_identity;
+
+typedef struct arcauth_error {
+    const char * message;
+    uint16_t http_status;
+} arcauth_error;
+
+typedef struct arcauth_header {
+    const char * name;
+    const char * value;
+} arcauth_header;
+
+typedef struct arcauth_http_request {
+    const char * url;
+    const char * body;
+    const arcauth_header * headers;
+    size_t header_count;
+} arcauth_http_request;
+
+typedef void (*arcauth_http_completion)(void * completion_context, int success, uint16_t status,
+                                        const char * body, size_t body_size);
+typedef void (*arcauth_post)(void * context, const arcauth_http_request * request,
+                             arcauth_http_completion completion, void * completion_context);
+typedef void (*arcauth_release_context)(void * context);
+
+typedef struct arcauth_transport {
+    void * context;
+    arcauth_post post;
+    arcauth_release_context release;
+} arcauth_transport;
+
+/* load's returned string remains valid until the next store callback or
+ * release. */
+typedef struct arcauth_store {
+    void * context;
+    int (*load)(void * context, const char ** refresh_token, uint16_t * http_status);
+    int (*save)(void * context, const char * refresh_token, uint16_t * http_status);
+    arcauth_release_context release;
+} arcauth_store;
+
+typedef void (*arcauth_login_completion)(void * completion_context, int success,
+                                         const char * redirect_uri, const char * state,
+                                         const char * code);
+typedef struct arcauth_interactive_login {
+    void * context;
+    void (*authorize)(void * context, const char * authorize_url, const char * redirect_uri,
+                      arcauth_login_completion completion, void * completion_context);
+    arcauth_release_context release;
+} arcauth_interactive_login;
+
+enum arcauth_kind {
+    ARCAUTH_ANONYMOUS = 0,
+    ARCAUTH_API_KEY = 1,
+    ARCAUTH_CLIENT_CREDENTIALS = 2,
+    ARCAUTH_REFRESH_TOKEN = 3,
+    ARCAUTH_PORTAL_PASSWORD = 4,
+    ARCAUTH_FEDERATED_SERVER = 5,
+    ARCAUTH_OAUTH_PASSWORD = 6,
+    ARCAUTH_PORTAL_DISCOVERY = 7,
+    ARCAUTH_INTERACTIVE = 8
 };
 
-template <typename Value>
-using result = std::expected<Value, error>;
-
-enum class token_placement {
-    bearer,
-    esri_bearer,
-    query,
+enum arcauth_token_binding {
+    ARCAUTH_BIND_REFERER = 0,
+    ARCAUTH_BIND_IP = 1,
+    ARCAUTH_BIND_REQUEST_IP = 2
 };
 
-struct credential {
-    std::string value;
-    token_placement placement = token_placement::bearer;
+enum arcauth_integrated_scheme { ARCAUTH_NTLM = 0, ARCAUTH_NEGOTIATE = 1 };
+
+enum arcauth_placement { ARCAUTH_PARAMETER = 0, ARCAUTH_BEARER = 1, ARCAUTH_ESRI_BEARER = 2 };
+
+enum arcauth_oauth_grant_kind {
+    ARCAUTH_GRANT_CLIENT_CREDENTIALS = 0,
+    ARCAUTH_GRANT_REFRESH_TOKEN = 1,
+    ARCAUTH_GRANT_AUTHORIZATION_CODE = 2,
+    ARCAUTH_GRANT_EXCHANGE_REFRESH_TOKEN = 3
 };
 
-struct basic_credential {
-    std::string authorization;
-};
+typedef struct arcauth_oauth_grant {
+    int kind;
+    const char * client_id;
+    const char * client_secret;
+    const char * refresh_token;
+    const char * redirect_uri;
+    const char * code;
+    const char * code_verifier;
+} arcauth_oauth_grant;
 
-using request_credential = std::variant<credential, basic_credential>;
-using credentials_completion = std::function<void(result<std::vector<request_credential>>)>;
+typedef struct arcauth_tokens {
+    const char * access_token;
+    const char * refresh_token;
+    uint64_t expires_at_ms;
+} arcauth_tokens;
 
-using completion = std::function<void(result<std::optional<credential>>)>;
+typedef struct arcauth_config {
+    int kind;
+    int placement;
+    const char * const * trusted_origins;
+    size_t trusted_origin_count;
+    const char * issuer_origin;
+    const char * token_endpoint;
+    const char * client_id;
+    const char * client_secret;
+    const char * refresh_token;
+    const char * api_key;
+    const char * username;
+    const char * password;
+    const char * referer;
+    const char * server_url;
+    const arcauth_authenticator * portal;
+    const arcauth_tokens * initial_token;
+} arcauth_config;
 
-struct http_request {
-    std::string url;
-    std::string body;
-    std::vector<std::pair<std::string, std::string>> headers;
-};
+typedef void (*arcauth_credential_completion)(void * context, const char * token, int placement,
+                                              const arcauth_error * error);
+typedef void (*arcauth_token_completion)(void * context, const arcauth_tokens * tokens,
+                                         const arcauth_error * error);
 
-struct http_response {
-    int status = 0;
-    std::string body;
-};
+enum arcauth_credential_kind { ARCAUTH_CREDENTIAL_TOKEN = 1, ARCAUTH_CREDENTIAL_BASIC = 2 };
 
-// The transport must POST without recursive resource authentication, enforce TLS, refuse redirects,
-// never throw, and invoke its callback exactly once. It may invoke callbacks inline or on another
-// thread. Transport and completion callbacks must be safe to invoke from any thread and not throw.
-using transport = std::function<void(http_request, std::function<void(result<http_response>)>)>;
+typedef struct arcauth_credential {
+    int kind;
+    /* Token value, or username for Basic. */
+    const char * value;
+    /* Set only for Basic. */
+    const char * password;
+    int placement;
+} arcauth_credential;
 
-struct token_store {
-    // Secure storage callbacks must be thread-safe and must not throw.
-    std::function<result<std::optional<std::string>>()> load;
-    std::function<result<void>(const std::string &)> save;
-};
+typedef void (*arcauth_credentials_completion)(void * context,
+                                               const arcauth_credential * credentials, size_t count,
+                                               const arcauth_error * error);
 
-struct oauth_tokens {
-    std::string access_token;
-    std::optional<std::string> refresh_token;
-    std::chrono::system_clock::time_point expires_at;
-};
+/* Inputs must be valid UTF-8 NUL-terminated strings. Completion callbacks must
+   be non-null. Callback results and requests are borrowed until the callback
+   returns. Copy a request before returning from post. Complete each post
+   exactly once; its response body is a byte buffer of body_size bytes and may
+   be null only when body_size is zero. Callbacks and contexts must be
+   thread-safe and must not unwind across the C boundary. A supplied transport
+   or store transfers its context ownership to this function, even on failure;
+   release is called once when it is no longer needed. Initialize output errors
+   to zero and clear them after failures before reusing them. */
+int arcauth_create(const arcauth_config * config, const arcauth_transport * transport,
+                   const arcauth_store * store, arcauth_authenticator ** out,
+                   arcauth_error * error);
+/* Uses ARCAUTH_PORTAL_PASSWORD configuration. IP is required only for
+   ARCAUTH_BIND_IP. Zero expiration requests the server default. Context
+   ownership matches arcauth_create. */
+int arcauth_create_generate_token(const arcauth_config * config, int binding, const char * ip,
+                                  uint32_t expiration_minutes, const arcauth_transport * transport,
+                                  arcauth_authenticator ** out, arcauth_error * error);
+/* Uses ARCAUTH_OAUTH_PASSWORD configuration; scope may be NULL. Context
+   ownership matches arcauth_create. OAuth password grants are deprecated;
+   prefer PKCE. */
+int arcauth_create_oauth_password(const arcauth_config * config, const char * scope,
+                                  const arcauth_transport * transport, const arcauth_store * store,
+                                  arcauth_authenticator ** out, arcauth_error * error);
+void arcauth_authenticator_free(arcauth_authenticator * authenticator);
+/* Transfers login context ownership even on failure. The authorize callback
+   must copy borrowed strings before returning, and complete exactly once with
+   the actual redirect URI excluding OAuth response parameters. Callbacks and
+   context must be thread-safe and not unwind. */
+int arcauth_set_interactive_login(const arcauth_authenticator * authenticator,
+                                  const char * authorize_endpoint, const char * redirect_uri,
+                                  const arcauth_interactive_login * login, arcauth_error * error);
+void arcauth_authenticate(const arcauth_authenticator * authenticator, const char * target_url,
+                          arcauth_credential_completion completion, void * context);
+void arcauth_invalidate(const arcauth_authenticator * authenticator, const char * rejected_value);
 
-using oauth_completion = std::function<void(result<oauth_tokens>)>;
+/* Providers retain their components independently of the handles passed to
+   them. Results are borrowed until completion returns. A chain fails if any
+   member fails or if two credentials occupy the same header or token parameter.
+ */
+int arcauth_provider_from_authenticator(const arcauth_authenticator * authenticator,
+                                        arcauth_credential_provider ** out, arcauth_error * error);
+int arcauth_provider_basic(const char * username, const char * password,
+                           const char * const * trusted_origins, size_t origin_count,
+                           arcauth_credential_provider ** out, arcauth_error * error);
+int arcauth_provider_chain(const arcauth_credential_provider * const * providers, size_t count,
+                           arcauth_credential_provider ** out, arcauth_error * error);
+void arcauth_provider_free(arcauth_credential_provider * provider);
+void arcauth_provider_authenticate(const arcauth_credential_provider * provider,
+                                   const char * target_url,
+                                   arcauth_credentials_completion completion, void * context);
+void arcauth_provider_invalidate(const arcauth_credential_provider * provider,
+                                 const char * rejected_value);
+/* The returned Basic Authorization header is owned by the caller. */
+int arcauth_basic_authorization(const char * username, const char * password, char ** out,
+                                arcauth_error * error);
+void arcauth_string_free(char * value);
 
-struct authorization_response {
-    std::string redirect_uri;
-    std::string state;
-    std::string code;
-};
+/* Stores each Set-Cookie response field independently. Cookies are isolated by
+   exact trusted HTTPS origin. A returned header is owned by the caller and must
+   be released with arcauth_string_free; NULL denotes an empty session. */
+int arcauth_cookie_session_create(const char * const * trusted_origins, size_t count,
+                                  arcauth_cookie_session ** out, arcauth_error * error);
+void arcauth_cookie_session_free(arcauth_cookie_session * session);
+int arcauth_cookie_session_store(const arcauth_cookie_session * session, const char * target_url,
+                                 const char * set_cookie, arcauth_error * error);
+int arcauth_cookie_session_header(const arcauth_cookie_session * session, const char * target_url,
+                                  char ** out, arcauth_error * error);
+void arcauth_cookie_session_clear(const arcauth_cookie_session * session);
 
-// The host opens the URL and reports the actual redirect URI without OAuth response
-// parameters. The completion is called exactly once; callbacks must be thread-safe.
-using interactive_login = std::function<void(std::string authorize_url, std::string redirect_uri,
-                                             std::function<void(result<authorization_response>)>)>;
+/* NULL username/password selects the current platform identity. A transport
+   must keep the entire challenge handshake on one connection, verify TLS,
+   disable redirects, and validate every target. Returned credentials are
+   borrowed secret strings valid until integrated_identity_free. */
+int arcauth_integrated_identity_create(int scheme, const char * username, const char * password,
+                                       const char * const * trusted_origins, size_t count,
+                                       arcauth_integrated_identity ** out, arcauth_error * error);
+void arcauth_integrated_identity_free(arcauth_integrated_identity * identity);
+int arcauth_integrated_identity_info(const arcauth_integrated_identity * identity, int * scheme,
+                                     const char ** username, const char ** password);
+int arcauth_integrated_identity_validate_target(const arcauth_integrated_identity * identity,
+                                                const char * target_url, arcauth_error * error);
 
-struct authorization_session {
-    std::string authorize_url;
-    std::string token_url;
-    std::string client_id;
-    std::string redirect_uri;
-    std::string state;
-    std::string verifier;
-    std::shared_ptr<std::atomic_bool> used;
-    std::shared_ptr<void> native;
-};
+/* The transport must parse the PEM, verify server TLS, disable redirects, and
+   validate every target before presenting this identity. The returned PEM is
+   borrowed, contains secret key material, and is valid until identity_free. */
+int arcauth_client_identity_create(const unsigned char * pem, size_t pem_size,
+                                   const char * const * trusted_origins, size_t count,
+                                   arcauth_client_identity ** out, arcauth_error * error);
+void arcauth_client_identity_free(arcauth_client_identity * identity);
+int arcauth_client_identity_pem(const arcauth_client_identity * identity,
+                                const unsigned char ** pem, size_t * pem_size);
+int arcauth_client_identity_validate_target(const arcauth_client_identity * identity,
+                                            const char * target_url, arcauth_error * error);
 
-// Both endpoints must have the same HTTPS origin. The redirect URI must exactly match the
-// registered URI; callers must validate the received redirect URI before passing its parameters.
-result<authorization_session> begin_authorization(const std::string & authorize_endpoint,
-                                                  const std::string & token_endpoint,
-                                                  const std::string & client_id,
-                                                  const std::string & redirect_uri);
+int arcauth_digest_create(const char * username, const char * password,
+                          const char * const * trusted_origins, size_t count, arcauth_digest ** out,
+                          arcauth_error * error);
+void arcauth_digest_free(arcauth_digest * digest);
+int arcauth_digest_challenge(const arcauth_digest * digest, const char * target_url,
+                             const char * www_authenticate, arcauth_error * error);
+/* Sets found when a Digest challenge is present, including in combined fields.
+ */
+int arcauth_digest_find_challenge(const char * www_authenticate, int * found,
+                                  arcauth_error * error);
+/* A successful call may return a NULL header until a challenge is accepted. Set
+   body_available only when body is the exact serialized request body. Free
+   headers using arcauth_string_free. */
+int arcauth_digest_authorization(const arcauth_digest * digest, const char * method,
+                                 const char * target_url, const unsigned char * body,
+                                 size_t body_size, int body_available, char ** out,
+                                 arcauth_error * error);
 
-// The session is single-use, including across copies. Securely retain its verifier.
-void exchange_authorization_code(transport http, authorization_session session,
-                                 std::string returned_state, std::string code,
-                                 oauth_completion callback);
+int arcauth_authorization_begin(const char * authorize_endpoint, const char * token_endpoint,
+                                const char * client_id, const char * redirect_uri,
+                                arcauth_authorization ** out, arcauth_error * error);
+const char * arcauth_authorization_url(const arcauth_authorization * session);
+const char * arcauth_authorization_state(const arcauth_authorization * session);
+const char * arcauth_authorization_verifier(const arcauth_authorization * session);
+void arcauth_authorization_free(arcauth_authorization * session);
+/* exchange transfers transport context ownership, even on failure. */
+void arcauth_authorization_exchange(const arcauth_authorization * session,
+                                    const arcauth_transport * transport, const char * state,
+                                    const char * code, arcauth_token_completion completion,
+                                    void * context);
+/* Raw authorization-code grants require the caller to validate redirect URI and
+   state. The transport context is transferred even when the exchange fails
+   validation. */
+void arcauth_oauth_exchange(const arcauth_transport * transport, const char * issuer_origin,
+                            const char * token_endpoint, const arcauth_oauth_grant * grant,
+                            arcauth_token_completion completion, void * context);
+/* Only errors returned through an output parameter require clearing. */
+void arcauth_error_clear(arcauth_error * error);
 
-enum class authentication_kind {
-    anonymous,
-    api_key,
-    client_credentials,
-    refresh_token,
-    portal_password,
-    federated_server,
-    oauth_password,
-    portal_discovery,
-    interactive,
-};
-
-enum class token_binding {
-    referer,
-    ip,
-    request_ip,
-};
-
-class authenticator;
-
-struct configuration {
-    authentication_kind kind = authentication_kind::anonymous;
-    // Exact allowed HTTPS origins for resource URLs. Paths are not an authorization boundary.
-    std::vector<std::string> trusted_origins;
-    token_placement placement = token_placement::bearer;
-    // The configured token endpoint must share the exact issuer origin.
-    std::string issuer_origin;
-    std::string token_endpoint;
-    std::string client_id;
-    std::string client_secret;
-    std::string scope;
-    std::string refresh_token;
-    // Optional initial OAuth result, for example from exchange_authorization_code.
-    std::optional<oauth_tokens> initial_token;
-    std::string api_key;
-    std::string username;
-    std::string password;
-    std::string referer;
-    // When set, use generateToken with the selected binding. Otherwise portal_password
-    // retains its original referer-bound behavior.
-    std::optional<token_binding> binding;
-    std::string ip;
-    std::uint32_t expiration_minutes = 0;
-    // Federated exchange: the server URL must share an explicitly trusted resource origin.
-    std::string server_url;
-    std::shared_ptr<authenticator> portal_authenticator;
-    std::optional<token_store> store;
-};
-
-class authenticator : public std::enable_shared_from_this<authenticator> {
-public:
-    // All credentials and injected callbacks remain owned by the authenticator. The store, if
-    // supplied for refresh_token, is consulted at creation and updated on token rotation.
-    static result<std::shared_ptr<authenticator>> create(configuration config, transport http = {});
-
-    // On a rejected refresh grant, obtain a new PKCE authorization through the host.
-    result<void> set_interactive_login(const std::string & authorize_endpoint,
-                                       const std::string & redirect_uri, interactive_login login);
-
-    // Thread-safe. Provided the injected callbacks honor their contracts, completion is called
-    // exactly once, possibly inline or on a transport thread. Concurrent refreshes are coalesced.
-    // Submission exceptions are reported to queued waiters when possible. Allocation failures
-    // while preparing or delivering a completion can still throw; callbacks must not throw.
-    // Keep transport dependencies alive until completion. Cancellation is not supported.
-    void authenticate(std::string target_url, completion callback);
-
-    // Evicts only the matching cached token; it does not retry or change fixed API keys.
-    void invalidate(const std::string & rejected_value);
-
-private:
-    friend class credential_provider;
-    struct state;
-    explicit authenticator(std::shared_ptr<state> state);
-    std::shared_ptr<state> state_;
-};
-
-class credential_provider {
-public:
-    static result<std::shared_ptr<credential_provider>> from_authenticator(
-        const std::shared_ptr<authenticator> & authenticator);
-    static result<std::shared_ptr<credential_provider>> basic(
-        const std::string & username, const std::string & password,
-        const std::vector<std::string> & trusted_origins);
-    static result<std::shared_ptr<credential_provider>> chain(
-        const std::vector<std::shared_ptr<credential_provider>> & providers);
-
-    void authenticate(std::string target_url, credentials_completion callback);
-    void invalidate(const std::string & rejected_value);
-
-private:
-    struct state;
-    explicit credential_provider(std::shared_ptr<state> state);
-    std::shared_ptr<state> state_;
-};
-
-class cookie_session {
-public:
-    static result<std::shared_ptr<cookie_session>> create(
-        const std::vector<std::string> & trusted_origins);
-    result<void> store(const std::string & target_url, const std::string & set_cookie);
-    result<std::optional<std::string>> header(const std::string & target_url) const;
-    void clear();
-
-private:
-    struct state;
-    explicit cookie_session(std::shared_ptr<state> state);
-    std::shared_ptr<state> state_;
-};
-
-class digest_authenticator {
-public:
-    static result<std::shared_ptr<digest_authenticator>> create(
-        const std::string & username, const std::string & password,
-        const std::vector<std::string> & trusted_origins);
-    result<void> challenge(const std::string & target_url, const std::string & header);
-    result<bool> accept_challenge(const std::string & target_url, const std::string & header);
-    result<std::optional<std::string>> authorization(
-        const std::string & method, const std::string & target_url,
-        std::optional<std::span<const std::byte>> body);
-
-private:
-    struct state;
-    explicit digest_authenticator(std::shared_ptr<state> state);
-    std::shared_ptr<state> state_;
-};
-
-class tls_client_identity {
-public:
-    static result<std::shared_ptr<tls_client_identity>> create(
-        std::span<const std::byte> pem, const std::vector<std::string> & trusted_origins);
-    result<void> validate_target(const std::string & target_url) const;
-    // Secret bytes remain valid only while this identity is retained.
-    result<std::span<const std::byte>> pem() const;
-
-private:
-    struct state;
-    explicit tls_client_identity(std::shared_ptr<state> state);
-    std::shared_ptr<state> state_;
-};
-
-enum class integrated_scheme { ntlm, negotiate };
-
-struct integrated_identity_info {
-    integrated_scheme scheme;
-    std::optional<std::pair<std::string, std::string>> credentials;
-};
-
-class integrated_identity {
-public:
-    static result<std::shared_ptr<integrated_identity>> create(
-        integrated_scheme scheme, std::optional<std::pair<std::string, std::string>> credentials,
-        const std::vector<std::string> & trusted_origins);
-    result<void> validate_target(const std::string & target_url) const;
-    result<integrated_identity_info> info() const;
-
-private:
-    struct state;
-    explicit integrated_identity(std::shared_ptr<state> state);
-    std::shared_ptr<state> state_;
-};
-
-}  // namespace arcauth
+#ifdef __cplusplus
+}
+#endif
+#endif
